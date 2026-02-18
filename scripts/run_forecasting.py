@@ -19,6 +19,7 @@ import warnings
 import traceback
 import random
 import tensorflow as tf
+import logging
 
 # Set random seeds for reproducibility
 RANDOM_SEED = 42
@@ -28,6 +29,21 @@ np.random.seed(RANDOM_SEED)
 tf.random.set_seed(RANDOM_SEED)
 
 warnings.filterwarnings('ignore')
+
+
+LOG_DIR = "outputs/logs"
+os.makedirs(LOG_DIR, exist_ok=True)
+
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
+if not logger.handlers:
+    formatter = logging.Formatter("%(asctime)s | %(levelname)s | %(name)s | %(message)s")
+    file_handler = logging.FileHandler(os.path.join(LOG_DIR, "run_forecasting.log"))
+    file_handler.setFormatter(formatter)
+    stream_handler = logging.StreamHandler()
+    stream_handler.setFormatter(formatter)
+    logger.addHandler(file_handler)
+    logger.addHandler(stream_handler)
 
 def load_and_clean_data(file_path):
     """
@@ -64,7 +80,7 @@ def train_arima_model(train_data):
     Returns:
         pmdarima.arima.ARIMA: Fitted ARIMA model.
     """
-    print("\nTraining ARIMA model...")
+    logger.info("Training ARIMA model...")
     model = auto_arima(
         train_data, 
         seasonal=False, 
@@ -73,7 +89,7 @@ def train_arima_model(train_data):
         suppress_warnings=True,
         stepwise=True
     )
-    print(f"Optimal ARIMA order: {model.order}")
+    logger.info("Optimal ARIMA order: %s", model.order)
     return model
 
 def create_sequences(data, seq_length):
@@ -104,7 +120,7 @@ def train_lstm_model(train_series, seq_length=60):
     Returns:
         tuple: (trained_model, scaler, scaled_train_data)
     """
-    print("\nTraining LSTM model...")
+    logger.info("Training LSTM model...")
     scaler = MinMaxScaler()
     scaled_data = scaler.fit_transform(train_series.values.reshape(-1, 1))
     
@@ -151,15 +167,15 @@ def evaluate_model(y_true, y_pred, model_name):
             'MAPE': mape
         }
     except Exception as e:
-        print(f"Error evaluating {model_name}: {e}")
+        logger.exception("Error evaluating %s", model_name)
         return {'Model': model_name, 'MAE': np.nan, 'RMSE': np.nan, 'MAPE': np.nan}
 
 def main():
     """Main execution flow for TSLA stock price forecasting comparison."""
     try:
-        print("="*60)
-        print("TSLA Model Comparison: ARIMA vs LSTM")
-        print("="*60)
+        logger.info("%s", "=" * 60)
+        logger.info("TSLA Model Comparison: ARIMA vs LSTM")
+        logger.info("%s", "=" * 60)
         
         # 1. Load data
         file_path = 'data/processed/TSLA_processed.csv'
@@ -170,11 +186,11 @@ def main():
         train_df = df[df.index < split_date]
         test_df = df[df.index >= split_date]
         
-        print(f"Training period: {train_df.index.min().date()} to {train_df.index.max().date()}")
-        print(f"Testing period:  {test_df.index.min().date()} to {test_df.index.max().date()}")
+        logger.info("Training period: %s to %s", train_df.index.min().date(), train_df.index.max().date())
+        logger.info("Testing period:  %s to %s", test_df.index.min().date(), test_df.index.max().date())
         
         if len(test_df) == 0:
-            print("Error: Testing period (2025+) contains no data.")
+            logger.error("Error: Testing period (2025+) contains no data.")
             return
 
         # 3. ARIMA Forecast
@@ -201,18 +217,16 @@ def main():
         results.append(evaluate_model(test_df['Close'], forecast_lstm, 'LSTM'))
         
         results_df = pd.DataFrame(results)
-        print("\nModel Comparison Results:")
-        print(results_df)
+        logger.info("Model Comparison Results:\n%s", results_df)
         
         # 6. Save results
         results_df.to_csv('model_comparison.csv', index=False)
-        print("\nResults archived to model_comparison.csv")
+        logger.info("Results archived to model_comparison.csv")
         
     except Exception as e:
-        print(f"Execution failed: {e}")
+        logger.exception("Execution failed")
         with open('forecasting_error.log', 'w') as f:
             f.write(traceback.format_exc())
-        traceback.print_exc()
 
 if __name__ == "__main__":
     main()

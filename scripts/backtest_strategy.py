@@ -11,22 +11,46 @@ import matplotlib.pyplot as plt
 import json
 import os
 from datetime import datetime
+import logging
 
 # Set plotting style
 plt.style.use('seaborn-v0_8')
 
+
+LOG_DIR = "outputs/logs"
+os.makedirs(LOG_DIR, exist_ok=True)
+
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
+if not logger.handlers:
+    formatter = logging.Formatter("%(asctime)s | %(levelname)s | %(name)s | %(message)s")
+    file_handler = logging.FileHandler(os.path.join(LOG_DIR, "backtest_strategy.log"))
+    file_handler.setFormatter(formatter)
+    stream_handler = logging.StreamHandler()
+    stream_handler.setFormatter(formatter)
+    logger.addHandler(file_handler)
+    logger.addHandler(stream_handler)
+
 def load_backtest_data():
     """Load historical prices for backtesting period."""
-    print("Loading data for backtesting...")
+    logger.info("Loading data for backtesting...")
     assets = {}
     for ticker in ['TSLA', 'BND', 'SPY']:
         file_path = f'data/processed/{ticker}_processed.csv'
-        df = pd.read_csv(file_path, index_col=0, parse_dates=True)
+        if not os.path.exists(file_path):
+            logger.error("Data file not found for %s at %s", ticker, file_path)
+            raise FileNotFoundError(f"Data file not found for {ticker} at: {file_path}")
+
+        try:
+            df = pd.read_csv(file_path, index_col=0, parse_dates=True)
+        except Exception:
+            logger.exception("Failed to read data for %s from %s", ticker, file_path)
+            raise
         # Filter for the backtesting period: Jan 2025 - Jan 2026
         assets[ticker] = df.loc['2025-01-01':'2026-01-26', 'Close']
     
     prices = pd.DataFrame(assets).dropna()
-    print(f"Backtest period: {prices.index.min().date()} to {prices.index.max().date()}")
+    logger.info("Backtest period: %s to %s", prices.index.min().date(), prices.index.max().date())
     return prices
 
 def calculate_portfolio_performance(prices, weights):
@@ -72,67 +96,56 @@ def calculate_metrics(cumulative_returns, daily_returns):
     }
 
 def main():
-    print("=" * 60)
-    print("Strategy Backtesting: Portfolio vs. 60/40 Benchmark")
-    print("=" * 60)
-    
+    logger.info("%s", "=" * 60)
+    logger.info("Strategy Backtesting: Portfolio vs. 60/40 Benchmark")
+    logger.info("%s", "=" * 60)
+
     if not os.path.exists('outputs/backtesting'):
         os.makedirs('outputs/backtesting', exist_ok=True)
-    
-    # Load prices
-    prices = load_backtest_data()
-    
-    # Define weights
-    # Benchmark weights: 60% SPY, 40% BND, 0% TSLA
-    benchmark_weights = {'SPY': 0.60, 'BND': 0.40, 'TSLA': 0.0}
-    
-    # Load recommended weights (if file exists) or use a reasonable placeholder
-    rec_path = 'outputs/portfolio/recommended_portfolio.json'
-    if os.path.exists(rec_path):
-        with open(rec_path, 'r') as f:
-            rec_data = json.load(f)
-            portfolio_weights = rec_data['allocation']
-        print("Using recommended portfolio weights from Task 4.")
-    else:
-        # Placeholder weights (likely output from optimization)
-        # Assuming something like: TSLA: 0.1, SPY: 0.5, BND: 0.4
-        portfolio_weights = {'TSLA': 0.1, 'SPY': 0.5, 'BND': 0.4}
-        print("Recommended portfolio weights not found. Using placeholder weights.")
-    
-    print(f"\nPortfolio Weights: {portfolio_weights}")
-    print(f"Benchmark Weights: {benchmark_weights}")
-    
-    # Calculate performance
-    portfolio_cum, portfolio_daily = calculate_portfolio_performance(prices, portfolio_weights)
-    benchmark_cum, benchmark_daily = calculate_portfolio_performance(prices, benchmark_weights)
-    
-    # Calculate metrics
-    port_metrics = calculate_metrics(portfolio_cum, portfolio_daily)
-    bench_metrics = calculate_metrics(benchmark_cum, benchmark_daily)
-    
-    # Output metrics
-    metrics_df = pd.DataFrame({'Portfolio': port_metrics, 'Benchmark (60/40)': bench_metrics}).T
-    print("\nPerformance Metrics:")
-    print(metrics_df)
-    
-    metrics_df.to_csv('outputs/backtesting/backtest_metrics.csv')
-    
-    # Plot cumulative returns
-    plt.figure(figsize=(12, 7))
-    plt.plot(portfolio_cum, label='Recommended Portfolio', linewidth=2)
-    plt.plot(benchmark_cum, label='60/40 SPY/BND Benchmark', linewidth=2, linestyle='--')
-    plt.title('Backtesting Performance: Recommended Portfolio vs. Benchmark', fontsize=14, fontweight='bold')
-    plt.ylabel('Cumulative Return (Growth of $1)', fontsize=12)
-    plt.xlabel('Date', fontsize=12)
-    plt.legend(loc='best')
-    plt.grid(True, alpha=0.3)
-    
-    output_plot = 'outputs/backtesting/cumulative_returns.png'
-    plt.savefig(output_plot, dpi=300, bbox_inches='tight')
-    print(f"\nCumulative returns plot saved to {output_plot}")
-    
-    # Write written assessment
-    assessment = f"""# Conclusive Written Assessment
+
+    try:
+        prices = load_backtest_data()
+
+        benchmark_weights = {'SPY': 0.60, 'BND': 0.40, 'TSLA': 0.0}
+
+        rec_path = 'outputs/portfolio/recommended_portfolio.json'
+        if os.path.exists(rec_path):
+            with open(rec_path, 'r') as f:
+                rec_data = json.load(f)
+                portfolio_weights = rec_data.get('allocation', {})
+            logger.info("Using recommended portfolio weights from optimization outputs")
+        else:
+            portfolio_weights = {'TSLA': 0.1, 'SPY': 0.5, 'BND': 0.4}
+            logger.warning("Recommended portfolio weights not found. Using placeholder weights.")
+
+        logger.info("Portfolio Weights: %s", portfolio_weights)
+        logger.info("Benchmark Weights: %s", benchmark_weights)
+
+        portfolio_cum, portfolio_daily = calculate_portfolio_performance(prices, portfolio_weights)
+        benchmark_cum, benchmark_daily = calculate_portfolio_performance(prices, benchmark_weights)
+
+        port_metrics = calculate_metrics(portfolio_cum, portfolio_daily)
+        bench_metrics = calculate_metrics(benchmark_cum, benchmark_daily)
+
+        metrics_df = pd.DataFrame({'Portfolio': port_metrics, 'Benchmark (60/40)': bench_metrics}).T
+        logger.info("Performance Metrics:\n%s", metrics_df)
+
+        metrics_df.to_csv('outputs/backtesting/backtest_metrics.csv')
+
+        plt.figure(figsize=(12, 7))
+        plt.plot(portfolio_cum, label='Recommended Portfolio', linewidth=2)
+        plt.plot(benchmark_cum, label='60/40 SPY/BND Benchmark', linewidth=2, linestyle='--')
+        plt.title('Backtesting Performance: Recommended Portfolio vs. Benchmark', fontsize=14, fontweight='bold')
+        plt.ylabel('Cumulative Return (Growth of $1)', fontsize=12)
+        plt.xlabel('Date', fontsize=12)
+        plt.legend(loc='best')
+        plt.grid(True, alpha=0.3)
+
+        output_plot = 'outputs/backtesting/cumulative_returns.png'
+        plt.savefig(output_plot, dpi=300, bbox_inches='tight')
+        logger.info("Cumulative returns plot saved to %s", output_plot)
+
+        assessment = f"""# Conclusive Written Assessment
 
 ## Performance Overview
 The backtesting period from {prices.index.min().date()} to {prices.index.max().date()} shows that the Recommended Portfolio performed differently compared to the 60/40 benchmark.
@@ -153,9 +166,12 @@ The backtesting period from {prices.index.min().date()} to {prices.index.max().d
 ## Conclusion
 Based on these results, the recommended allocation demonstrates its potential for [outperforming/matching] the standard benchmark while accounting for the high volatility of Tesla stock.
 """
-    with open('outputs/backtesting/backtest_assessment.md', 'w') as f:
-        f.write(assessment)
-    print("Assessment written to outputs/backtesting/backtest_assessment.md")
+        with open('outputs/backtesting/backtest_assessment.md', 'w') as f:
+            f.write(assessment)
+        logger.info("Assessment written to outputs/backtesting/backtest_assessment.md")
+    except Exception:
+        logger.exception("Backtest run failed")
+        raise
 
 if __name__ == "__main__":
     main()

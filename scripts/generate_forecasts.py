@@ -16,6 +16,7 @@ from tensorflow.keras.models import Sequential
 from tensorflow.keras.layers import LSTM, Dense
 import os
 import warnings
+import logging
 from datetime import datetime, timedelta
 
 warnings.filterwarnings('ignore')
@@ -24,34 +25,69 @@ warnings.filterwarnings('ignore')
 RANDOM_SEED = 42
 np.random.seed(RANDOM_SEED)
 
+
+LOG_DIR = "outputs/logs"
+os.makedirs(LOG_DIR, exist_ok=True)
+
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
+if not logger.handlers:
+    formatter = logging.Formatter("%(asctime)s | %(levelname)s | %(name)s | %(message)s")
+    file_handler = logging.FileHandler(os.path.join(LOG_DIR, "generate_forecasts.log"))
+    file_handler.setFormatter(formatter)
+    stream_handler = logging.StreamHandler()
+    stream_handler.setFormatter(formatter)
+    logger.addHandler(file_handler)
+    logger.addHandler(stream_handler)
+
 def load_data():
     """Load processed TSLA data."""
-    print("Loading data...")
+    logger.info("Loading data...")
     file_path = 'data/processed/TSLA_processed.csv'
-    df = pd.read_csv(file_path, index_col=0, parse_dates=True)
+
+    if not os.path.exists(file_path):
+        logger.error("Data file not found at %s", file_path)
+        raise FileNotFoundError(f"Data file not found at: {file_path}")
+
+    try:
+        df = pd.read_csv(file_path, index_col=0, parse_dates=True)
+    except Exception:
+        logger.exception("Failed to read data file %s", file_path)
+        raise
+
     df.replace([np.inf, -np.inf], np.nan, inplace=True)
     df.dropna(inplace=True)
     df['Close'] = pd.to_numeric(df['Close'], errors='coerce')
     df.dropna(inplace=True)
+
+    if df.empty:
+        logger.error("Loaded dataframe is empty after cleaning")
+        raise ValueError("No valid data available after cleaning")
+
     return df
 
 def train_arima_model(data):
     """Train ARIMA model and return fitted model."""
-    print("\nTraining ARIMA model...")
-    model_auto = auto_arima(
-        data['Close'], 
-        seasonal=False, 
-        trace=False, 
-        error_action='ignore', 
-        suppress_warnings=True,
-        stepwise=True
-    )
-    print(f"Best ARIMA order: {model_auto.order}")
+    logger.info("Training ARIMA model...")
+    try:
+        model_auto = auto_arima(
+            data['Close'],
+            seasonal=False,
+            trace=False,
+            error_action='ignore',
+            suppress_warnings=True,
+            stepwise=True,
+        )
+    except Exception:
+        logger.exception("Failed to train ARIMA model")
+        raise
+
+    logger.info("Best ARIMA order: %s", model_auto.order)
     return model_auto
 
 def generate_arima_forecasts(model, n_periods):
     """Generate ARIMA forecasts with confidence intervals."""
-    print(f"Generating ARIMA forecast for {n_periods} periods...")
+    logger.info("Generating ARIMA forecast for %d periods", n_periods)
     forecast_result = model.predict(n_periods=n_periods, return_conf_int=True, alpha=0.05)
     
     if isinstance(forecast_result, tuple):
@@ -64,7 +100,7 @@ def generate_arima_forecasts(model, n_periods):
 
 def train_lstm_model(data, seq_length=60):
     """Train LSTM model and return model and scaler."""
-    print("\nTraining LSTM model...")
+    logger.info("Training LSTM model...")
     
     # Scale data
     scaler = MinMaxScaler()
@@ -86,13 +122,17 @@ def train_lstm_model(data, seq_length=60):
     ])
     
     model.compile(optimizer='adam', loss='mean_squared_error')
-    model.fit(X, y, batch_size=32, epochs=5, verbose=0)
+    try:
+        model.fit(X, y, batch_size=32, epochs=5, verbose=0)
+    except Exception:
+        logger.exception("Failed to train LSTM model")
+        raise
     
     return model, scaler, scaled_data, seq_length
 
 def generate_lstm_forecasts(model, scaler, last_sequence, n_periods):
     """Generate LSTM forecasts."""
-    print(f"Generating LSTM forecast for {n_periods} periods...")
+    logger.info("Generating LSTM forecast for %d periods", n_periods)
     
     predictions = []
     current_sequence = last_sequence.copy()
@@ -117,7 +157,7 @@ def plot_forecasts(historical_data, forecast_6m_arima, forecast_12m_arima,
                    forecast_6m_lstm, forecast_12m_lstm, 
                    conf_int_6m, conf_int_12m, dates_6m, dates_12m):
     """Plot historical data with forecasts and confidence intervals."""
-    print("\nCreating forecast visualization...")
+    logger.info("Creating forecast visualization...")
     
     fig, axes = plt.subplots(2, 1, figsize=(16, 12))
     
@@ -173,13 +213,17 @@ def plot_forecasts(historical_data, forecast_6m_arima, forecast_12m_arima,
     
     plt.tight_layout()
     output_path = 'outputs/forecasts/forecast_visualization.png'
-    plt.savefig(output_path, dpi=300, bbox_inches='tight')
-    print(f"Saved forecast plot to {output_path}")
+    try:
+        plt.savefig(output_path, dpi=300, bbox_inches='tight')
+        logger.info("Saved forecast plot to %s", output_path)
+    except Exception:
+        logger.exception("Failed to save forecast visualization to %s", output_path)
+        raise
     plt.close()
 
 def analyze_trends(forecast_6m, forecast_12m, conf_int_6m, conf_int_12m, current_price):
     """Analyze forecast trends and identify opportunities and risks."""
-    print("\nAnalyzing trends...")
+    logger.info("Analyzing forecast trends...")
     
     analysis = []
     analysis.append("# Forecast Trend Analysis\n")
@@ -282,80 +326,83 @@ def analyze_trends(forecast_6m, forecast_12m, conf_int_6m, conf_int_12m, current
 
 def main():
     """Main execution function."""
-    print("=" * 60)
-    print("TSLA Stock Price Forecasting")
-    print("=" * 60)
-    
-    # Load data
-    df = load_data()
-    current_price = df['Close'].iloc[-1]
-    print(f"Current TSLA price: ${current_price:.2f}")
-    print(f"Data range: {df.index.min()} to {df.index.max()}")
-    
-    # Train ARIMA model
-    arima_model = train_arima_model(df)
-    
-    # Generate ARIMA forecasts
-    forecast_6m_arima, conf_int_6m = generate_arima_forecasts(arima_model, 126)  # ~6 months business days
-    forecast_12m_arima, conf_int_12m = generate_arima_forecasts(arima_model, 252)  # ~12 months business days
-    
-    # Train LSTM model
-    lstm_model, scaler, scaled_data, seq_length = train_lstm_model(df)
-    last_sequence = scaled_data[-seq_length:].flatten()
-    
-    # Generate LSTM forecasts
-    forecast_6m_lstm = generate_lstm_forecasts(lstm_model, scaler, last_sequence, 126)
-    forecast_12m_lstm = generate_lstm_forecasts(lstm_model, scaler, last_sequence, 252)
-    
-    # Create forecast dates
-    start_date = df.index.max() + timedelta(days=1)
-    dates_6m = create_forecast_dates(start_date, 126)
-    dates_12m = create_forecast_dates(start_date, 252)
-    
-    # Save forecasts to CSV
-    forecast_6m_df = pd.DataFrame({
-        'Date': dates_6m,
-        'ARIMA_Forecast': forecast_6m_arima,
-        'LSTM_Forecast': forecast_6m_lstm,
-        'Lower_CI': conf_int_6m[:, 0] if conf_int_6m is not None else np.nan,
-        'Upper_CI': conf_int_6m[:, 1] if conf_int_6m is not None else np.nan
-    })
-    forecast_6m_df.to_csv('outputs/forecasts/forecast_6month.csv', index=False)
-    print("\nSaved 6-month forecast to outputs/forecasts/forecast_6month.csv")
-    
-    forecast_12m_df = pd.DataFrame({
-        'Date': dates_12m,
-        'ARIMA_Forecast': forecast_12m_arima,
-        'LSTM_Forecast': forecast_12m_lstm,
-        'Lower_CI': conf_int_12m[:, 0] if conf_int_12m is not None else np.nan,
-        'Upper_CI': conf_int_12m[:, 1] if conf_int_12m is not None else np.nan
-    })
-    forecast_12m_df.to_csv('outputs/forecasts/forecast_12month.csv', index=False)
-    print("Saved 12-month forecast to outputs/forecasts/forecast_12month.csv")
-    
-    # Plot forecasts
-    plot_forecasts(df, forecast_6m_arima, forecast_12m_arima, 
-                   forecast_6m_lstm, forecast_12m_lstm,
-                   conf_int_6m, conf_int_12m, dates_6m, dates_12m)
-    
-    # Analyze trends
-    trend_analysis = analyze_trends(
-        forecast_6m_arima, forecast_12m_arima, 
-        conf_int_6m, conf_int_12m, current_price
-    )
-    
-    with open('outputs/forecasts/trend_analysis.md', 'w') as f:
-        f.write(trend_analysis)
-    print("Saved trend analysis to outputs/forecasts/trend_analysis.md")
-    
-    print("\n" + "=" * 60)
-    print("Forecasting complete!")
-    print("=" * 60)
-    print("\nOutputs:")
-    print("  - outputs/forecasts/forecast_6month.csv")
-    print("  - outputs/forecasts/forecast_12month.csv")
-    print("  - outputs/forecasts/forecast_visualization.png")
-    print("  - outputs/forecasts/trend_analysis.md")
+    logger.info("%s", "=" * 60)
+    logger.info("TSLA Stock Price Forecasting")
+    logger.info("%s", "=" * 60)
+
+    try:
+        df = load_data()
+        current_price = df['Close'].iloc[-1]
+        logger.info("Current TSLA price: $%.2f", current_price)
+        logger.info("Data range: %s to %s", df.index.min(), df.index.max())
+
+        arima_model = train_arima_model(df)
+
+        forecast_6m_arima, conf_int_6m = generate_arima_forecasts(arima_model, 126)
+        forecast_12m_arima, conf_int_12m = generate_arima_forecasts(arima_model, 252)
+
+        lstm_model, scaler, scaled_data, seq_length = train_lstm_model(df)
+        last_sequence = scaled_data[-seq_length:].flatten()
+
+        forecast_6m_lstm = generate_lstm_forecasts(lstm_model, scaler, last_sequence, 126)
+        forecast_12m_lstm = generate_lstm_forecasts(lstm_model, scaler, last_sequence, 252)
+
+        start_date = df.index.max() + timedelta(days=1)
+        dates_6m = create_forecast_dates(start_date, 126)
+        dates_12m = create_forecast_dates(start_date, 252)
+
+        forecast_6m_df = pd.DataFrame({
+            'Date': dates_6m,
+            'ARIMA_Forecast': forecast_6m_arima,
+            'LSTM_Forecast': forecast_6m_lstm,
+            'Lower_CI': conf_int_6m[:, 0] if conf_int_6m is not None else np.nan,
+            'Upper_CI': conf_int_6m[:, 1] if conf_int_6m is not None else np.nan,
+        })
+        forecast_6m_df.to_csv('outputs/forecasts/forecast_6month.csv', index=False)
+        logger.info("Saved 6-month forecast to outputs/forecasts/forecast_6month.csv")
+
+        forecast_12m_df = pd.DataFrame({
+            'Date': dates_12m,
+            'ARIMA_Forecast': forecast_12m_arima,
+            'LSTM_Forecast': forecast_12m_lstm,
+            'Lower_CI': conf_int_12m[:, 0] if conf_int_12m is not None else np.nan,
+            'Upper_CI': conf_int_12m[:, 1] if conf_int_12m is not None else np.nan,
+        })
+        forecast_12m_df.to_csv('outputs/forecasts/forecast_12month.csv', index=False)
+        logger.info("Saved 12-month forecast to outputs/forecasts/forecast_12month.csv")
+
+        plot_forecasts(
+            df,
+            forecast_6m_arima,
+            forecast_12m_arima,
+            forecast_6m_lstm,
+            forecast_12m_lstm,
+            conf_int_6m,
+            conf_int_12m,
+            dates_6m,
+            dates_12m,
+        )
+
+        trend_analysis = analyze_trends(
+            forecast_6m_arima,
+            forecast_12m_arima,
+            conf_int_6m,
+            conf_int_12m,
+            current_price,
+        )
+
+        trend_path = 'outputs/forecasts/trend_analysis.md'
+        with open(trend_path, 'w') as f:
+            f.write(trend_analysis)
+        logger.info("Saved trend analysis to %s", trend_path)
+
+        logger.info("%s", "=" * 60)
+        logger.info("Forecasting complete!")
+        logger.info("%s", "=" * 60)
+        logger.info("Outputs written to outputs/forecasts")
+    except Exception:
+        logger.exception("Forecasting run failed")
+        raise
 
 if __name__ == "__main__":
     main()
